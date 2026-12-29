@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>InvoiceFlow · Purchase ledger</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f3;color:#183432;font:15px/1.5 system-ui}header{background:#103936;color:white}
+nav,main{width:min(1130px,92%);margin:auto}nav,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}nav{padding:19px 0}strong{font-size:21px;letter-spacing:-.7px}
+i{font-style:normal;background:#b8f380;color:#143e35;display:inline-block;padding:1px 10px;border-radius:9px;margin-right:8px}
+main{padding:38px 0}h1{font-size:clamp(28px,4vw,40px);letter-spacing:-1.7px;margin:0}p{margin:4px 0;color:#526963}h2{font-size:18px;margin:0}
+button,a,input,select{font:inherit;border:1px solid #cbd7d1;background:white;color:inherit;border-radius:9px;padding:10px 14px;text-decoration:none;max-width:100%}
+button,a,select{cursor:pointer;font-weight:550}button.primary{background:#146959;color:white;border-color:#146959}button:hover,a:hover{filter:brightness(.93)}
+section{background:white;border:1px solid #dae3dd;border-radius:16px;padding:23px;margin-top:20px;min-width:0}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}b{font-size:clamp(23px,3vw,32px);display:block;letter-spacing:-1px}
+.grid section:first-child{background:#143f39;color:white}.grid section:first-child small{color:#c1efa3}small{color:#56746b;font-size:13px}
+.scroll{overflow:auto}table{width:100%;border-collapse:collapse;margin-top:18px;text-align:left;font-variant-numeric:tabular-nums}
+th,td{padding:14px 10px;border-bottom:1px solid #e5ebe7;white-space:nowrap}th{background:#f4f7f5;font-size:13px;color:#4c645e}td:nth-last-child(-n+3),th:nth-last-child(-n+3){text-align:right}
+.bar{display:grid;grid-template-columns: minmax(80px,1fr) 4fr auto;gap:14px;margin:15px 0;align-items:center;overflow-wrap:anywhere}
+meter{width:100%;height:19px;accent-color:#168574}meter::-webkit-meter-optimum-value{background:#168574}
+form{border-top:1px solid #dae3dd;margin-top:16px;padding-top:16px}label{display:grid;gap:4px;font-size:13px}form .grid{margin:12px 0 18px}input{min-width:0}output{display:block;color:#a33b14;margin-top:10px}#notice{color:#125c49}
+@media(max-width:740px){.grid{grid-template-columns:1fr;gap:8px}.grid section{margin-top:8px}section{padding:16px}.bar{grid-template-columns:1fr 1fr auto}main{padding:20px 0}}
+</style>
+<header><nav><strong><i>↗</i>InvoiceFlow</strong><span id="mode">Local workspace</span></nav></header>
+<main>
+<div class="row"><div><h1>Purchase ledger</h1><p>Review invoices and track supplier spend in INR.</p></div>
+<div class="row" id="tools"><a href="/export.xlsx">↓ Export all to Excel</a><button class="primary" id="add">＋ Add invoices</button></div></div>
+<p id="notice" role="status"></p>
+<section id="review" hidden><div class="row"><h2>Review before saving</h2><button id="close">Close</button></div>
+<p>Choose up to 15 files. Compare every field with the original before saving. Saved entries cannot be edited here.</p>
+<input id="files" type="file" multiple accept=".pdf,.png,.jpg,.jpeg"><button id="manual">Manual entry</button>
+<div id="drafts"></div></section>
+<div class="grid">
+<section>Invoice total<b id="gross">—</b><small>Including GST</small></section>
+<section>GST recorded<b id="tax">—</b><small>Across displayed invoices</small></section>
+<section>Invoices<b id="count">—</b><small id="vendors"></small></section>
+</div>
+<section><div class="row"><h2>Spend by supplier</h2><small>Top five by invoice total</small></div><div id="chart"></div></section>
+<section><div class="row"><h2>Invoices</h2><div class="row"><input id="search" type="search" placeholder="Supplier, GSTIN or invoice" aria-label="Search invoices"><select id="month" aria-label="Month"><option value="">All months</option></select></div></div>
+<div class="scroll"><table><thead><tr><th>Supplier<th>Invoice<th>Date<th>Subtotal<th>GST<th>Total</tr></thead><tbody id="body"></tbody></table></div><p id="empty"></p></section>
+</main>
+<script>
+const $=id=>document.getElementById(id), offline=true;
+const sample=[['Indigo Labs','IL-452','2026-12-19','24ABCDE1234D1Z5',16000,2880],
+['Kite Paper Co','KP-110','2026-12-14','24ABCDE1234A1Z5',7000,1260],
+['Orbit Studio','OS-229','2026-12-03','24ABCDE1234B1Z5',8200,1476],
+['Kite Paper Co','KP-104','2026-11-15','24ABCDE1234A1Z5',12500,2250]]
+.map(([vendor,number,date,gstin,n,t])=>({vendor,number,date,gstin,net:n*100,tax:t*100,total:(n+t)*100}));
+let rows=[];
+const money=n=>(n/100).toLocaleString('en-IN',{style:'currency',currency:'INR'});
+function element(parent,tag,text){
+ const el=document.createElement(tag);if(text!==undefined)el.textContent=text;parent.append(el);return el;
+}
+function render(){
+ const q=$('search').value.trim().toLowerCase(), month=$('month').value;
+ const shown=rows.filter(r=>r.date.startsWith(month)&&[r.vendor,r.number,r.gstin].some(v=>v.toLowerCase().includes(q)));
+ const totals=new Map();let gross=0,tax=0;
+ $('body').replaceChildren();$('chart').replaceChildren();
+ for(const r of shown){
+  gross+=r.total;tax+=r.tax;
+  const s=totals.get(r.gstin)||{name:r.vendor,value:0};s.value+=r.total;totals.set(r.gstin,s);
+  const tr=element($('body'),'tr'),cell=element(tr,'td',r.vendor);
+  element(cell,'br');element(cell,'small',r.gstin);
+  for(const val of [r.number,r.date,money(r.net),money(r.tax),money(r.total)])element(tr,'td',val);
+ }
+ $('gross').textContent=money(gross);$('tax').textContent=money(tax);$('count').textContent=shown.length;
+ $('vendors').textContent=totals.size+' distinct suppliers';
+ $('empty').textContent=shown.length?'':'No matching invoices.';
+ for(const item of [...totals.values()].sort((a,b)=>b.value-a.value).slice(0,5)){
+  const bar=element($('chart'),'div');bar.className='bar';element(bar,'span',item.name);
+  const meter=element(bar,'meter');meter.max=gross||1;meter.value=item.value;meter.setAttribute('aria-label',item.name);
+  element(bar,'span',money(item.value));
+ }
+}
+async function api(url,body){
+ const res=await fetch(url,body?{method:'POST',headers:{'X-InvoiceFlow':'local'},body}:{}),data=await res.json();
+ if(!res.ok)throw Error(data.error);return data;
+}
+async function refresh(){
+ rows=offline?sample:await api('/api/invoices');
+ const selected=$('month').value;$('month').options.length=1;
+ for(const m of new Set(rows.map(r=>r.date.slice(0,7))))$('month').add(new Option(m,m));
+ $('month').value=selected;render();
+}
+const labels={vendor:'Supplier',number:'Invoice number',date:'Date (YYYY-MM-DD)',gstin:'Seller GSTIN',net:'Subtotal',tax:'GST',total:'Total'};
+function draft(name,data={},warning=''){
+ const f=element($('drafts'),'form');element(f,'h2',name);
+ const grid=element(f,'div');grid.className='grid';
+ for(const [key,title] of Object.entries(labels)){
+  const input=element(element(grid,'label',title),'input');input.name=key;input.required=true;input.value=data[key]||'';
+ }
+ const save=element(f,'button','Confirm and save');save.className='primary';
+ const discard=element(f,'button','Discard');discard.type='button';discard.onclick=()=>f.remove();
+ const out=element(f,'output',warning);
+ f.onsubmit=async e=>{
+  e.preventDefault();save.disabled=true;
+  try{await api('/api/invoices',JSON.stringify(Object.fromEntries(new FormData(f))))}
+  catch(err){out.textContent=err.message;save.disabled=false;return}
+  f.remove();$('notice').textContent='Saved '+name;
+  try{await refresh()}catch{$('notice').textContent='Saved. Reload to refresh the ledger.'}
+ };
+}
+$('search').oninput=render;$('month').onchange=render;
+$('add').onclick=()=>$('review').hidden=false;$('close').onclick=()=>$('review').hidden=true;
+$('manual').onclick=()=>draft('Manual entry');
+$('files').onchange=async e=>{
+ const files=[...e.target.files];e.target.value='';
+ if(files.length>15){$('notice').textContent='Choose 15 files or fewer.';return}
+ e.target.disabled=true;
+ for(const file of files){
+  $('notice').textContent='Reading '+file.name;
+  try{if(file.size>10485760)throw Error('File exceeds 10 MiB.');
+      draft(file.name,await api('/api/extract',file))}
+  catch(err){draft(file.name,{},err.message)}
+ }
+ $('notice').textContent='Review the extracted fields below.';e.target.disabled=false;
+};
+if(offline){$('mode').textContent='Interactive preview · Fictional data';$('tools').remove()}
+refresh().catch(err=>$('notice').textContent=err.message);
+</script></html>
